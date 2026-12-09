@@ -6,6 +6,8 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
+    # docs-only commits don't need a new image (it would show up as an "update" on the server)
+    paths-ignore: ["**.md", "docs/**"]
   pull_request:
   workflow_dispatch:
 
