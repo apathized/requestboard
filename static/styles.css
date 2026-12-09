@@ -858,6 +858,7 @@ details.d-group > summary:hover { color: var(--fg); }
 .d-foot {
   flex: none;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
@@ -867,6 +868,7 @@ details.d-group > summary:hover { color: var(--fg); }
   color: var(--fg4);
 }
 .d-foot:empty { display: none; }
+.d-foot > .actions { margin-left: auto; }
 
 /* ───────────────────────── Footer ───────────────────────── */
 
