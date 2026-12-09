@@ -135,6 +135,13 @@ def test_requests_for_same_show_merge():
     assert item["requested_at"] == ts(-1)
 
 
+def test_name_map_renames_requesters():
+    s = series(7, [(1, 1, 0)])
+    reqs = [request("tv", 1, 7, seasons=[1], who="admin"), request("tv", 1, 7, seasons=[1], who="Sam")]
+    b = run(requests=reqs, series=[s], episodes_by_series={7: [ep(1, 7, 1, 1)]}, names={"admin": "Jane"})
+    assert b["in_progress"][0]["requested_by"] == "Jane & Sam"
+
+
 def test_episode_fetch_plan_skips_complete_quiet_shows():
     done, busy, upcoming = series(1, [(1, 3, 3)]), series(2, [(1, 3, 1)]), series(3, [(1, 0, 0)])
     reqs = [request("tv", i, i, seasons=[1]) for i in (1, 2, 3)]

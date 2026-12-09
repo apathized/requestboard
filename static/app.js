@@ -51,14 +51,23 @@
   const fmtWeekday = new Intl.DateTimeFormat(undefined, { weekday: "short" });
   const fmtFull = new Intl.DateTimeFormat(undefined, { weekday: "short", day: "numeric", month: "short" });
 
+  const fmtMonthYear = new Intl.DateTimeFormat(undefined, { month: "short", year: "numeric" });
   const startOfDay = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
 
+  /* Radarr release dates are calendar dates stored as midnight UTC. Shifting them
+     to local time would show the day before in the Americas, so keep the date. */
+  function toDate(iso) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})T00:00:00(?:\.0+)?Z$/.exec(iso);
+    return m ? new Date(+m[1], m[2] - 1, +m[3]) : new Date(iso);
+  }
+
   function future(iso) {
-    const d = new Date(iso);
+    const d = toDate(iso);
     const days = Math.round((startOfDay(d) - startOfDay(new Date())) / DAY);
     if (days <= 0) return "today";
     if (days === 1) return "tomorrow";
     if (days < 7) return fmtWeekday.format(d);
+    if (days > 180) return fmtMonthYear.format(d);
     return fmtShort.format(d);
   }
 
@@ -111,10 +120,13 @@
 
   function poster(it) {
     const [a, b] = POSTER_PAIRS[hash(it.title) % POSTER_PAIRS.length];
-    const img = it.poster ? `<img src="${esc(it.poster)}" alt="" loading="lazy" decoding="async">` : "";
+    const img = it.poster
+      ? `<img src="${esc(it.poster)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()">`
+      : "";
     return `<div class="poster" style="--a:${a};--b:${b}" aria-hidden="true">
-      ${img || `<span class="poster__kind">${it.kind === "movie" ? "FILM" : "TV"}</span>
-      <span class="poster__title">${esc(it.title)}</span>`}
+      <span class="poster__kind">${it.kind === "movie" ? "FILM" : "TV"}</span>
+      <span class="poster__title">${esc(it.title)}</span>
+      ${img}
     </div>`;
   }
 
@@ -157,12 +169,14 @@
     const c = it.counts;
     if (it.kind === "movie") {
       const e = it.episodes[0];
+      if (e.state === "downloading" && e.queued) return `Queued`;
       if (e.state === "downloading") return `<b>${pct(e.progress)}</b> downloaded`;
       if (e.state === "downloaded") return `Downloaded`;
       if (e.state === "unaired") return `Not released yet`;
       if (e.state === "stalled") return `Stuck at <b>${pct(e.progress)}</b>`;
       return `Not downloaded`;
     }
+    if (!c.downloaded && c.unaired === c.total) return `Not aired yet`;
     return `<b>${c.downloaded}</b>/${c.total} downloaded`;
   }
 
@@ -175,12 +189,17 @@
         : `<span class="chip chip--done">Complete</span>`);
       return out.join("");
     }
-    const dl = it.episodes.filter((e) => e.state === "downloading");
+    const dl = it.episodes.filter((e) => e.state === "downloading" && !e.queued);
+    const queued = it.episodes.filter((e) => e.state === "downloading" && e.queued);
     if (dl.length) {
-      const longest = Math.max(...dl.map((e) => e.eta_seconds ?? 0));
+      const etas = dl.map((e) => e.eta_seconds).filter((x) => x != null);
+      const left = etas.length ? eta(Math.max(...etas)) : "";
       out.push(it.kind === "movie"
-        ? `<span class="chip chip--downloading">${eta(longest)} left</span>`
-        : `<span class="chip chip--downloading">${dl.length} downloading · ${eta(longest)}</span>`);
+        ? `<span class="chip chip--downloading">${left ? `${left} left` : "Downloading"}</span>`
+        : `<span class="chip chip--downloading">${dl.length} downloading${left ? ` · ${left}` : ""}</span>`);
+    }
+    if (queued.length) {
+      out.push(`<span class="chip chip--downloading">${it.kind === "movie" ? "Queued" : `${queued.length} queued`}</span>`);
     }
     if (c.stalled) out.push(`<span class="chip chip--stalled">${it.kind === "movie" ? "Stalled" : `${c.stalled} stalled`}</span>`);
     if (c.missing) out.push(`<span class="chip chip--missing">${it.kind === "movie" ? "Can't find it yet" : `${c.missing} can't find`}</span>`);
@@ -295,16 +314,24 @@
     els.refresh.classList.add("is-loading");
     try {
       const res = await fetch(API, { cache: "no-store" });
-      if (!res.ok) throw new Error(res.status);
+      if (!res.ok) {
+        const err = new Error(res.status);
+        try { err.detail = (await res.json()).detail; } catch {}
+        throw err;
+      }
       state.data = await res.json();
       state.lastOk = Date.now();
       state.refreshMs = (state.data.refresh_seconds || 60) * 1000;
-      els.offline.hidden = true;
+      showProblem(state.data.stale
+        ? `Couldn't reach ${serviceName(state.data.errors)} just now. Showing the last update from ${fmtTime.format(new Date(state.data.generated_at))}.`
+        : null);
       render();
     } catch (err) {
-      els.offline.hidden = false;
+      showProblem(state.data
+        ? "Can't reach the server right now. Showing the last update and retrying."
+        : `Couldn't load requests${err.detail ? ` (${err.detail})` : ""}. Retrying…`);
       if (!state.data) {
-        els.progress.innerHTML = `<div class="empty">Couldn't load requests. Retrying…</div>`;
+        els.progress.innerHTML = `<div class="empty">Nothing to show yet. Retrying…</div>`;
       }
     } finally {
       state.loading = false;
@@ -314,15 +341,30 @@
     }
   }
 
+  const fmtTime = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+
+  function serviceName(errors) {
+    const text = (errors || []).join(" ").toLowerCase();
+    return ["seerr", "sonarr", "radarr"].filter((s) => text.includes(s))
+      .map((s) => s[0].toUpperCase() + s.slice(1)).join(" and ") || "a service";
+  }
+
+  function showProblem(msg) {
+    state.problem = !!msg;
+    els.offline.hidden = !msg;
+    if (msg) els.offline.textContent = msg;
+  }
+
   function schedule() {
     clearTimeout(state.timer);
-    const wait = els.offline.hidden ? state.refreshMs : 15_000;
+    const wait = state.problem ? 15_000 : state.refreshMs;
     state.nextAt = Date.now() + wait;
     state.timer = setTimeout(load, wait);
   }
 
   function tick() {
     if (state.lastOk) els.updated.textContent = `updated ${ago(new Date(state.lastOk).toISOString())}`;
+    else if (state.problem) els.updated.textContent = "retrying…";
     const total = state.refreshMs;
     const left = Math.max(0, state.nextAt - Date.now());
     const C = 50.27;
@@ -361,7 +403,9 @@
   function epState(e) {
     switch (e.state) {
       case "downloaded": return "Downloaded";
-      case "downloading": return `${pct(e.progress)}${e.eta_seconds != null ? ` · ${eta(e.eta_seconds)}` : ""}`;
+      case "downloading":
+        if (e.queued) return "Queued";
+        return `${pct(e.progress)}${e.eta_seconds != null ? ` · ${eta(e.eta_seconds)}` : ""}`;
       case "stalled": return `Stalled${e.progress != null ? ` · ${pct(e.progress)}` : ""}`;
       case "missing": return "Can't find";
       case "unaired": return e.air_date ? `Airs ${future(e.air_date)}` : "Not aired";
@@ -371,9 +415,11 @@
 
   function epRow(e, movie) {
     const num = movie ? "FILM" : `E${pad2(e.episode)}`;
-    const title = movie ? (e.state === "unaired" && e.air_date ? `Release ${fmtFull.format(new Date(e.air_date))}` : "Movie file") : e.title;
+    const title = movie ? (e.state === "unaired" && e.air_date ? `Release ${fmtFull.format(toDate(e.air_date))}` : "Movie file") : e.title;
     const p = e.state === "downloading" ? ` style="--p:${pct(e.progress)}"` : "";
-    const tip = e.air_date && !movie ? ` title="${esc(fmtFull.format(new Date(e.air_date)))}"` : "";
+    const tipText = e.state === "stalled" && e.note ? e.note
+      : e.air_date && !movie ? `Aired ${fmtFull.format(toDate(e.air_date))}` : "";
+    const tip = tipText ? ` title="${esc(tipText)}"` : "";
     return `<li class="ep ep--${e.state}"${p}${tip}>
       <span class="ep__num">${num}</span>
       <span class="ep__title">${esc(title)}</span>

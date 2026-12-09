@@ -41,6 +41,7 @@ from .clients import Radarr, Seerr, ServiceError, Sonarr
 
 RECENT_DAYS = 14
 CACHE_SECONDS = 30
+SERVE_STALE_SECONDS = 10 * 60
 INCLUDED_REQUEST_STATUSES = {2, 4, 5}  # approved, failed, completed (1 pending, 3 declined)
 QUEUED_STATUSES = {"delay", "queued", "paused"}
 STUCK_TRACKED_STATES = {"importBlocked", "importFailed", "failedPending", "failed"}
@@ -128,8 +129,10 @@ def _better(a: dict | None, b: dict) -> dict:
     return a if a["state"] == "downloading" and b["state"] != "downloading" else b
 
 
-def merge_requests(requests: list[dict]) -> dict[tuple[str, int], dict]:
-    """Group requests per media item: union of seasons, requesters, latest date."""
+def merge_requests(requests: list[dict], names: dict[str, str] | None = None) -> dict[tuple[str, int], dict]:
+    """Group requests per media item: union of seasons, requesters, latest date.
+    `names` maps casefolded Seerr display names to the names to show."""
+    names = names or {}
     merged: dict[tuple[str, int], dict] = {}
     for r in requests:
         if r.get("status") not in INCLUDED_REQUEST_STATUSES or r.get("is4k"):
@@ -140,6 +143,7 @@ def merge_requests(requests: list[dict]) -> dict[tuple[str, int], dict]:
                                     "requesters": [], "requested_at": None})
         m["seasons"].update(s["seasonNumber"] for s in r.get("seasons") or [])
         who = ((r.get("requestedBy") or {}).get("displayName") or "Someone").strip()
+        who = names.get(who.casefold(), who)
         if who not in m["requesters"]:
             m["requesters"].append(who)
         created = parse_dt(r.get("createdAt"))
@@ -308,7 +312,8 @@ def _match(media: dict, by_id: dict, by_ext: dict, ext_key: str):
 
 def assemble(*, now: datetime, requests: list[dict], series: list[dict], sonarr_queue: list[dict],
              episodes_by_series: dict[int, list[dict]], movies: list[dict], radarr_queue: list[dict],
-             sonarr_history: list[dict], radarr_history: list[dict]) -> dict:
+             sonarr_history: list[dict], radarr_history: list[dict],
+             names: dict[str, str] | None = None) -> dict:
     s_by_id = {s["id"]: s for s in series}
     s_by_tvdb = {s.get("tvdbId"): s for s in series if s.get("tvdbId")}
     m_by_id = {m["id"]: m for m in movies}
@@ -327,7 +332,7 @@ def assemble(*, now: datetime, requests: list[dict], series: list[dict], sonarr_
     movie_imports = genuine_imports(radarr_history, "movieId")
 
     in_progress, completed, seen = [], [], set()
-    for (kind, _), req in merge_requests(requests).items():
+    for (kind, _), req in merge_requests(requests, names).items():
         if kind == "tv":
             s = _match(req["media"], s_by_id, s_by_tvdb, "tvdbId")
             if not s or s["id"] not in episodes_by_series:
@@ -358,16 +363,24 @@ def assemble(*, now: datetime, requests: list[dict], series: list[dict], sonarr_
 # ───────────────────────── fetching ─────────────────────────
 
 class Board:
-    """Fetches everything, assembles, caches for CACHE_SECONDS. If a refresh fails,
-    the last good board is returned with `stale: true` and the error listed."""
+    """Fetches everything, assembles and caches it.
+
+    - Younger than CACHE_SECONDS: served as is.
+    - Younger than SERVE_STALE_SECONDS: served immediately while a background
+      refresh runs, so phones never wait on a ~4s fetch.
+    - Older (or nothing cached): the request waits for a fresh fetch.
+    If a refresh fails, the last good board is served with `stale: true` and the error.
+    """
 
     def __init__(self):
         self._cache: dict | None = None
         self._at = 0.0
+        self._error: str | None = None
         self._lock = asyncio.Lock()
+        self._task: asyncio.Task | None = None
 
     @staticmethod
-    def configured() -> list[str]:
+    def missing_config() -> list[str]:
         return [s.name for s in (config.SEERR, config.SONARR, config.RADARR) if not s.configured]
 
     async def fetch(self) -> dict:
@@ -387,19 +400,42 @@ class Board:
             episodes = await sonarr.episodes_for(wanted)
         return assemble(now=now, requests=requests, series=series, sonarr_queue=s_queue,
                         episodes_by_series=episodes, movies=movies, radarr_queue=r_queue,
-                        sonarr_history=s_hist, radarr_history=r_hist)
+                        sonarr_history=s_hist, radarr_history=r_hist, names=config.NAME_MAP)
 
-    async def get(self) -> dict:
+    async def refresh(self) -> None:
         async with self._lock:
-            if self._cache and time.monotonic() - self._at < CACHE_SECONDS:
-                return self._cache
             try:
                 board = await self.fetch()
-                board["stale"] = False
-                board["errors"] = []
-                self._cache, self._at = board, time.monotonic()
-                return board
             except ServiceError as e:
-                if self._cache:
-                    return {**self._cache, "stale": True, "errors": [str(e)]}
-                raise
+                self._error = str(e)
+                if not self._cache:
+                    raise
+                return
+            self._cache, self._at, self._error = board, time.monotonic(), None
+
+    def _refresh_in_background(self) -> None:
+        if self._task is None or self._task.done():
+            self._task = asyncio.create_task(self._quiet_refresh())
+
+    async def _quiet_refresh(self) -> None:
+        try:
+            await self.refresh()
+        except ServiceError:
+            pass
+
+    def _view(self) -> dict:
+        assert self._cache is not None
+        return {**self._cache, "stale": self._error is not None,
+                "errors": [self._error] if self._error else []}
+
+    async def get(self) -> dict:
+        age = time.monotonic() - self._at
+        if self._cache and age < CACHE_SECONDS and not self._error:
+            return self._view()
+        if self._cache and age < SERVE_STALE_SECONDS:
+            self._refresh_in_background()
+            return self._view()
+        if self._lock.locked() and self._cache:
+            return self._view()
+        await self.refresh()
+        return self._view()

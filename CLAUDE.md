@@ -14,12 +14,13 @@ A read-only status page for a household's Seerr requests. Seerr only shows appro
 - **Design rule:** base URLs and API keys always come from env vars (`SEERR_URL`, `SONARR_URL`, `RADARR_URL` and their keys). Moving from dev to the server should only change config, never code. Keys are supplied at runtime by whoever runs the container. They're never baked into the image (`.dockerignore` excludes `.env*`) or committed (`.env.example` holds blank placeholders only).
 - Image: built by a GitHub Actions workflow on push to `main` and published as `ghcr.io/apathized/requestboard:latest` (public).
 
-## Layout (as of chunk 2)
-- `app/main.py`: FastAPI app. Serves `static/` at `/`, plus `GET /api/board` (mock), `GET /api/board/live` (real data) and `POST /api/ping/{id}`.
+## Layout (as of chunk 3)
+- `app/main.py`: FastAPI app. Serves `static/` at `/`, plus `GET /api/board` (live data, or mock if `REQUESTBOARD_SOURCE=mock`), `GET /api/board/mock` (always fake) and `POST /api/ping/{id}` (checked against the same board). Warms the cache at startup.
 - `app/mock.py`: fake board data. Its docstring documents the board JSON shape that both mock and live follow.
 - `app/config.py`: env-var config (falls back to `.env.dev` in dev).
 - `app/clients.py`: async Seerr/Sonarr/Radarr clients (only the endpoints used).
-- `app/board.py`: the rules. The docstring lists every rule and the real-data quirk behind it. `assemble()` is pure, and `Board` fetches with a 30s cache and serves the last good board (`stale: true`) if a service is down.
+- `app/board.py`: the rules. The docstring lists every rule and the real-data quirk behind it. `assemble()` is pure. `Board` caches for 30s, then serves the cached board instantly while refreshing in the background (up to 10 min old). If a service is down it serves the last good board with `stale: true`.
+- Optional env: `REQUESTBOARD_NAME_MAP` (rename Seerr display names, e.g. `admin=Jane`) and `REQUESTBOARD_SOURCE` (`live`/`mock`).
 - `scripts/dump_samples.py`: saves real API responses to `samples/` (gitignored). Rerun it when a rule needs checking against real data.
 - `tests/`: rules tests on synthetic fixtures. Run with `.venv/bin/python -m pytest -q` (dev deps in `requirements-dev.txt`).
 - `static/`: `index.html`, `styles.css`, `app.js`, `img/` (header banner + icons).
@@ -60,6 +61,6 @@ Decluttarr's `remove_stalled` job removes stalled torrents and then Sonarr searc
 The owner is working within a usage budget. Do one chunk per "go" and never start the next one on your own.
 1. **Mockup:** a static page with fake data showing the cards, popover and ping button, served on localhost. Iterate on the look here. ✅ first pass 2026-12-09
 2. **Backend:** Seerr, Sonarr and Radarr clients plus the state rules. First dump real API responses to `samples/` (gitignored) and write the code against those rather than the docs. ✅ 2026-12-09 (live at `/api/board/live`)
-3. **Wire it up:** the page pulls live data from the backend and auto-refreshes. Point the page at live data (keep mock available for dev), and make ping validate against live items. Frontend additions: real posters (`poster` URLs from TVDB/TMDB, with the placeholder as fallback), "Queued" instead of 0% when `queued`, the stall `note` in the breakdown, a banner when `stale`/`errors`. Requester names come straight from Seerr display names.
+3. **Wire it up:** the page pulls live data from the backend and auto-refreshes. Point the page at live data (keep mock available for dev), and make ping validate against live items. Frontend additions: real posters (`poster` URLs from TVDB/TMDB, with the placeholder as fallback), "Queued" instead of 0% when `queued`, the stall `note` in the breakdown, a banner when `stale`/`errors`. Requester names come from Seerr, renamed via `REQUESTBOARD_NAME_MAP`. ✅ 2026-12-09
 4. **Ping button:** webhook, cooldown, and the re-search if the owner wants it.
 5. **Ship:** Dockerfile + GitHub Actions workflow building `ghcr.io/apathized/requestboard` (make sure the package is public after the first run). Test the container locally, then deploy per `CLAUDE.local.md`.

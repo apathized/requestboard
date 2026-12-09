@@ -49,6 +49,20 @@ def _service(name: str) -> Service:
     )
 
 
+def _name_map(raw: str) -> dict[str, str]:
+    """REQUESTBOARD_NAME_MAP="admin=Jane,old name=New Name": rename Seerr display names."""
+    out = {}
+    for pair in raw.split(","):
+        src, sep, dst = pair.partition("=")
+        if sep and src.strip() and dst.strip():
+            out[src.strip().casefold()] = dst.strip()
+    return out
+
+
+NAME_MAP = _name_map(os.environ.get("REQUESTBOARD_NAME_MAP", ""))
+# "live" (default) or "mock". Live needs all three services configured.
+SOURCE = os.environ.get("REQUESTBOARD_SOURCE", "live").strip().lower()
+
 SEERR = _service("seerr")
 SONARR = _service("sonarr")
 RADARR = _service("radarr")
