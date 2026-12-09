@@ -8,6 +8,8 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import mock
+from .board import Board
+from .clients import ServiceError
 
 STATIC = Path(__file__).resolve().parent.parent / "static"
 PING_COOLDOWN = 24 * 60 * 60
@@ -33,6 +35,24 @@ def _board() -> dict:
 @app.get("/api/board")
 def get_board():
     return JSONResponse(_board(), headers={"Cache-Control": "no-store"})
+
+
+_live = Board()
+
+
+@app.get("/api/board/live")
+async def get_live_board():
+    """Real data from Seerr/Sonarr/Radarr. Chunk 3 makes this the page's source."""
+    missing = Board.configured()
+    if missing:
+        raise HTTPException(503, f"Not configured: {', '.join(missing)} (set *_URL and *_API_KEY)")
+    try:
+        data = await _live.get()
+    except ServiceError as e:
+        raise HTTPException(502, str(e)) from e
+    for item in data["in_progress"] + data["completed"]:
+        item["pinged"] = _is_pinged(item["id"])
+    return JSONResponse(data, headers={"Cache-Control": "no-store"})
 
 
 @app.post("/api/ping/{item_id}")

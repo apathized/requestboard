@@ -1,0 +1,10 @@
+# Keep secrets and dev junk out of the image. Keys are passed in at runtime.
+.env
+.env.*
+!.env.example
+CLAUDE.local.md
+samples/
+.venv/
+.git/
+__pycache__/
+*.pyc

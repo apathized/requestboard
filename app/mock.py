@@ -8,7 +8,8 @@ Board:
       "generated_at": ISO-8601 UTC,
       "refresh_seconds": 60,
       "in_progress": [Item, ...],   # anything with aired-but-not-downloaded episodes
-      "completed":   [Item, ...]    # every aired episode downloaded, finished in the last 14 days
+      "completed":   [Item, ...],   # every aired episode downloaded, finished in the last 14 days
+      "stale": bool, "errors": [str] # live only: true + error text when serving the last good board
     }
 
 Item:
@@ -34,7 +35,9 @@ Episode:
       "state": "downloaded" | "downloading" | "stalled" | "missing" | "unaired",
       "air_date": ISO | None,
       "progress": 0..1 | None,           # downloading/stalled only
-      "eta_seconds": int | None          # downloading only
+      "eta_seconds": int | None,         # downloading only
+      "queued": bool,                    # live only: waiting in the client/delay profile, not moving yet
+      "note": str | None                 # live only: why it's stalled (download client message)
     }
 """
 
