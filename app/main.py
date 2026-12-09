@@ -91,6 +91,12 @@ def _stuck_item(data: dict, item_id: str) -> dict:
     return item
 
 
+@app.get("/healthz")
+def healthz():
+    """Liveness for Docker/Uptime Kuma. Doesn't call Seerr/Sonarr/Radarr."""
+    return {"ok": True}
+
+
 @app.get("/api/board")
 async def get_board():
     return JSONResponse(_for_browser(await current_board()), headers={"Cache-Control": "no-store"})

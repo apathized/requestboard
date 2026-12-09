@@ -8,3 +8,11 @@ samples/
 .git/
 __pycache__/
 *.pyc
+# Not needed at runtime
+tests/
+scripts/
+.github/
+*.md
+requirements-dev.txt
+Dockerfile
+.dockerignore

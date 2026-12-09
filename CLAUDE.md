@@ -24,6 +24,8 @@ A read-only status page for a household's Seerr requests. Seerr only shows appro
 - `app/board.py`: the rules. The docstring lists every rule and the real-data quirk behind it. `assemble()` is pure. `Board` caches for 30s, then serves the cached board instantly while refreshing in the background (up to 10 min old). If a service is down it serves the last good board with `stale: true`.
 - Optional env: `REQUESTBOARD_NAME_MAP` (rename Seerr display names, e.g. `admin=Jane`) and `REQUESTBOARD_SOURCE` (`live`/`mock`).
 - `scripts/dump_samples.py`: saves real API responses to `samples/` (gitignored). Rerun it when a rule needs checking against real data.
+- `Dockerfile`: python slim, non-root, `HEALTHCHECK` on `/healthz` (doesn't touch the *arrs), access logs off. `.dockerignore` keeps `.env*`, samples, tests and docs out.
+- `.github/workflows/image.yml`: runs the tests, then builds `linux/amd64` and pushes `ghcr.io/apathized/requestboard` (`:latest` + `:sha-…` on main, semver on `v*` tags). PRs build without pushing.
 - `tests/`: rules tests on synthetic fixtures. Run with `.venv/bin/python -m pytest -q` (dev deps in `requirements-dev.txt`).
 - `static/`: `index.html`, `styles.css`, `app.js`, `img/` (header banner + icons).
 - Dev setup: `python3 -m venv .venv && .venv/bin/pip install -r requirements.txt`
