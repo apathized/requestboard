@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#1d2021">
+  <meta name="color-scheme" content="dark">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Requests">
+  <title>Requests</title>
+  <link rel="icon" href="img/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="img/icon-180.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="hero">
+    <div class="hero__art" aria-hidden="true"></div>
+    <div class="hero__inner wrap">
+      <div class="hero__title">
+        <h1>Requests</h1>
+        <p class="hero__sub">What's downloading for the house</p>
+      </div>
+      <div class="hero__meta">
+        <div class="stats" id="stats" aria-live="polite"></div>
+        <button class="refresh" id="refresh" type="button" aria-label="Refresh now">
+          <svg class="refresh__ring" viewBox="0 0 20 20" aria-hidden="true">
+            <circle cx="10" cy="10" r="8" class="refresh__track"/>
+            <circle cx="10" cy="10" r="8" class="refresh__fill" id="refresh-fill"/>
+          </svg>
+          <span id="updated">loading…</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="offline wrap" id="offline" hidden>
+    Can't reach the server right now. Showing the last update and retrying.
+  </div>
+
+  <main class="wrap">
+    <section class="section" aria-labelledby="h-progress">
+      <div class="section__head">
+        <h2 id="h-progress">In progress <span class="count" id="n-progress"></span></h2>
+        <ul class="legend" aria-label="Colour key">
+          <li><i class="dot dot--downloaded"></i>Downloaded</li>
+          <li><i class="dot dot--downloading"></i>Downloading</li>
+          <li><i class="dot dot--stalled"></i>Stalled</li>
+          <li><i class="dot dot--missing"></i>Can't find</li>
+          <li><i class="dot dot--unaired"></i>Not aired</li>
+        </ul>
+      </div>
+      <div class="grid" id="in-progress">
+        <div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="h-done">
+      <div class="section__head">
+        <h2 id="h-done">Recently completed <span class="count" id="n-done"></span></h2>
+        <p class="section__note">Last 14 days</p>
+      </div>
+      <div class="grid" id="completed"></div>
+    </section>
+  </main>
+
+  <footer class="foot wrap">
+    Tap a card to see every episode. Ask Ryan if something looks off.
+  </footer>
+
+  <!-- Episode breakdown: anchored popover on desktop, bottom sheet on touch -->
+  <div class="backdrop" id="backdrop" hidden></div>
+  <aside class="detail" id="detail" role="dialog" aria-modal="false" aria-labelledby="detail-title" hidden>
+    <div class="detail__grab" aria-hidden="true"></div>
+    <div class="detail__body" id="detail-body"></div>
+  </aside>
+
+  <script src="app.js"></script>
+</body>
+</html>
