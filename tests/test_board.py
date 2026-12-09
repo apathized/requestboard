@@ -1,5 +1,6 @@
 """Rules tests on small synthetic fixtures shaped like real Seerr/Sonarr/Radarr responses."""
 
+import itertools
 from datetime import datetime, timedelta, timezone
 
 from app.board import assemble, genuine_imports, plan_episode_fetch, queue_state
@@ -31,8 +32,11 @@ def ep(eid, sid, season, num, *, has_file=False, monitored=True, air_days=-30):
             "airDateUtc": ts(air_days) if air_days is not None else None}
 
 
+_qid = itertools.count(1)
+
+
 def qrec(**kw):
-    base = {"status": "downloading", "trackedDownloadStatus": "ok", "trackedDownloadState": "downloading",
+    base = {"id": next(_qid), "downloadId": f"dl{next(_qid)}", "status": "downloading", "trackedDownloadStatus": "ok", "trackedDownloadState": "downloading",
             "size": 1000, "sizeleft": 250, "estimatedCompletionTime": ts(minutes=10), "errorMessage": None}
     return {**base, **kw}
 

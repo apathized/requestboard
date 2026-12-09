@@ -29,15 +29,20 @@ class _Client:
         self.timeout = timeout
 
     async def get(self, path: str, **params):
+        return await self.request("GET", path, params=params)
+
+    async def request(self, method: str, path: str, *, params: dict | None = None, json=None):
         try:
-            r = await self.http.get(
+            r = await self.http.request(
+                method,
                 f"{self.svc.url}{path}",
                 params=params,
+                json=json,
                 headers={"X-Api-Key": self.svc.key},
                 timeout=self.timeout,
             )
             r.raise_for_status()
-            return r.json()
+            return r.json() if r.content else None
         except httpx.HTTPStatusError as e:
             raise ServiceError(self.svc.name, f"HTTP {e.response.status_code} on {path}") from e
         except httpx.HTTPError as e:
@@ -63,6 +68,17 @@ class _Arr(_Client):
     async def history_since(self, since: datetime) -> list[dict]:
         """All history events since `since` (grabs, imports, upgrade deletions, ...)."""
         return await self.get("/api/v3/history/since", date=since.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    async def command(self, name: str, **body) -> dict:
+        """POST /api/v3/command, e.g. EpisodeSearch / SeasonSearch / MoviesSearch."""
+        return await self.request("POST", "/api/v3/command", json={"name": name, **body})
+
+    async def replace_download(self, queue_id: int) -> None:
+        """Remove a queue item from the download client, blocklist the release and let
+        the *arr search for a different one (what Decluttarr does for stalled items)."""
+        await self.request("DELETE", f"/api/v3/queue/{queue_id}", params={
+            "removeFromClient": "true", "blocklist": "true", "skipRedownload": "false",
+        })
 
     async def queue(self, **extra) -> list[dict]:
         out: list[dict] = []

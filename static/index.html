@@ -76,6 +76,19 @@
     <div class="detail__body" id="detail-body"></div>
   </aside>
 
+  <!-- "Search again" warning -->
+  <div class="modal" id="search-modal" role="alertdialog" aria-modal="true"
+       aria-labelledby="sm-title" aria-describedby="sm-body" hidden>
+    <div class="modal__card">
+      <h3 id="sm-title">Search again?</h3>
+      <div id="sm-body" class="modal__body"></div>
+      <div class="modal__buttons">
+        <button type="button" class="btn btn--ghost" data-modal="cancel">Cancel</button>
+        <button type="button" class="btn btn--go" data-modal="ok">Search anyway</button>
+      </div>
+    </div>
+  </div>
+
   <script src="app.js"></script>
 </body>
 </html>

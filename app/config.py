@@ -63,6 +63,11 @@ NAME_MAP = _name_map(os.environ.get("REQUESTBOARD_NAME_MAP", ""))
 # "live" (default) or "mock". Live needs all three services configured.
 SOURCE = os.environ.get("REQUESTBOARD_SOURCE", "live").strip().lower()
 
+# Ping → Discord. Webhook URL and user id stay server-side.
+DISCORD_WEBHOOK = os.environ.get("REQUESTBOARD_DISCORD_WEBHOOK", "").strip()
+DISCORD_USER_ID = os.environ.get("REQUESTBOARD_DISCORD_USER_ID", "").strip()
+PUBLIC_URL = os.environ.get("REQUESTBOARD_PUBLIC_URL", "").strip().rstrip("/")
+
 SEERR = _service("seerr")
 SONARR = _service("sonarr")
 RADARR = _service("radarr")

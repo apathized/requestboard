@@ -133,6 +133,8 @@
   /* ───────────── pieces ───────────── */
 
   const ICON = {
+    search: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>`,
+    clock: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>`,
     bell: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>`,
     x: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>`,
   };
@@ -209,6 +211,37 @@
     return out.join("");
   }
 
+  function mmss(ms) {
+    const total = Math.max(0, Math.ceil(ms / 1000));
+    const m = Math.floor(total / 60), sec = total % 60;
+    return `${m}:${String(sec).padStart(2, "0")}`;
+  }
+
+  function hoursLeft(iso) {
+    const h = Math.max(1, Math.ceil((new Date(iso) - Date.now()) / 3_600_000));
+    return h === 1 ? "about an hour" : `${h}h`;
+  }
+
+  function searchHTML(it) {
+    const s = it.search || { state: "ready" };
+    const budget = state.data?.search_budget;
+    if (s.state === "cooldown") {
+      const tip = s.next_at ? `Searched today. Can search again in ${hoursLeft(s.next_at)}.` : "Searched today.";
+      return `<span class="searched${state.freshSearch === it.id ? " is-new" : ""}" title="${esc(tip)}">Searched ✓</span>`;
+    }
+    if (budget && budget.remaining <= 0 && budget.next_slot_at) {
+      const left = new Date(budget.next_slot_at) - Date.now();
+      return `<span class="search-wait" title="The board gets ${budget.limit} searches an hour. Next one opens up soon.">
+        ${ICON.clock}Search in <b data-countdown="${esc(budget.next_slot_at)}">${mmss(left)}</b></span>`;
+    }
+    return `<button class="search" type="button" data-search="${esc(it.id)}" title="Ask ${it.kind === "movie" ? "Radarr" : "Sonarr"} to look again">${ICON.search}Search again</button>`;
+  }
+
+  function actionsHTML(it) {
+    if (!it.stuck || it.completed_at) return "";
+    return `<div class="actions">${searchHTML(it)}${pingHTML(it, state.freshPing === it.id)}</div>`;
+  }
+
   function pingHTML(it, fresh = false) {
     if (!it.stuck || it.completed_at) return "";
     if (it.pinged) return `<span class="pinged${fresh ? " is-new" : ""}">Ryan's been pinged ✓</span>`;
@@ -239,7 +272,7 @@
         <div class="chips">${chips(it, done)}</div>
         <div class="card__foot">
           <span class="who">${whoLine(it, done)}</span>
-          ${pingHTML(it, state.freshPing === it.id)}
+          ${actionsHTML(it)}
         </div>
       </div>
     </article>`;
@@ -298,6 +331,7 @@
     renderList(els.progress, d.in_progress, false, "Nothing in progress. Everything requested is downloaded.");
     renderList(els.completed, d.completed, true, "Nothing finished in the last 14 days.");
     state.freshPing = null;
+    state.freshSearch = null;
 
     if (state.openId) {
       const card = document.querySelector(`.card[data-id="${CSS.escape(state.openId)}"]`);
@@ -365,6 +399,13 @@
   function tick() {
     if (state.lastOk) els.updated.textContent = `updated ${ago(new Date(state.lastOk).toISOString())}`;
     else if (state.problem) els.updated.textContent = "retrying…";
+    let expired = false;
+    document.querySelectorAll("[data-countdown]").forEach((el) => {
+      const left = new Date(el.dataset.countdown) - Date.now();
+      el.textContent = mmss(left);
+      if (left <= 0) expired = true;
+    });
+    if (expired && !state.loading) load(); // a search slot opened up
     const total = state.refreshMs;
     const left = Math.max(0, state.nextAt - Date.now());
     const C = 50.27;
@@ -395,6 +436,92 @@
     } catch {
       btn.classList.remove("is-busy");
       btn.textContent = "Couldn't send, try again";
+    }
+  }, true);
+
+  /* ───────────── search again ───────────── */
+
+  const modal = {
+    el: $("#search-modal"),
+    body: $("#sm-body"),
+    ok: $('[data-modal="ok"]'),
+    cancel: $('[data-modal="cancel"]'),
+  };
+  const WARNED_KEY = "rb-search-warned";
+
+  function confirmSearch(it) {
+    const arr = it.kind === "movie" ? "Radarr" : "Sonarr";
+    const stalled = it.counts.stalled;
+    const budget = state.data?.search_budget;
+    modal.body.innerHTML = `
+      <p>This asks ${arr} to search every indexer again for <b>${esc(it.title)}</b>.</p>
+      ${stalled ? `<div class="modal__callout modal__callout--stalled">
+        <b>Decluttarr already handles stalled downloads.</b> It drops them and searches again on its own.
+        Searching now throws away the stuck download${stalled > 1 ? "s" : ""} and grabs a different one.
+        Are you sure you want to try again?</div>` : ""}
+      <div class="modal__callout"><b>Please don't spam this.</b> Too many searches can get the server
+        rate-limited or banned by indexers, and ${arr} already keeps searching by itself.</div>
+      <p class="modal__small">Each title can be searched once a day. The whole board gets
+        ${budget?.limit ?? 3} searches an hour${budget ? ` (${budget.remaining} left right now)` : ""}.</p>`;
+    modal.ok.textContent = stalled ? "Yes, try again" : "Search anyway";
+    modal.el.hidden = false;
+    document.body.classList.add("lock");
+    requestAnimationFrame(() => {
+      modal.el.classList.add("is-shown");
+      modal.cancel.focus();
+    });
+    return new Promise((resolve) => {
+      const done = (answer) => {
+        modal.el.classList.remove("is-shown");
+        modal.el.hidden = true;
+        if (!state.openId || isPop()) document.body.classList.remove("lock");
+        modal.el.removeEventListener("click", onClick);
+        document.removeEventListener("keydown", onKey, true);
+        resolve(answer);
+      };
+      const onClick = (ev) => {
+        if (ev.target === modal.el || ev.target.closest('[data-modal="cancel"]')) done(false);
+        else if (ev.target.closest('[data-modal="ok"]')) done(true);
+      };
+      const onKey = (ev) => {
+        if (ev.key === "Escape") { ev.stopPropagation(); done(false); }
+      };
+      modal.el.addEventListener("click", onClick);
+      document.addEventListener("keydown", onKey, true);
+    });
+  }
+
+  document.addEventListener("click", async (ev) => {
+    const btn = ev.target.closest("[data-search]");
+    if (!btn) return;
+    ev.stopPropagation();
+    const id = btn.dataset.search;
+    const it = state.byId.get(id);
+    if (!it) return;
+    // Always warn the first time on this device, and every time a download would be thrown away.
+    if (!localStorage.getItem(WARNED_KEY) || it.counts.stalled) {
+      if (!(await confirmSearch(it))) return;
+      localStorage.setItem(WARNED_KEY, "1");
+    }
+    btn.classList.add("is-busy");
+    btn.lastChild.textContent = "Searching…";
+    try {
+      const res = await fetch(`/api/search/${encodeURIComponent(id)}`, { method: "POST" });
+      const body = await res.json().catch(() => ({}));
+      const info = res.ok ? body : body.detail;
+      if (info && typeof info === "object" && info.search) {
+        it.search = info.search;
+        if (state.data) state.data.search_budget = info.search_budget;
+        if (res.ok) state.freshSearch = id;
+        render();
+        if (res.ok) setTimeout(load, 5000); // show the new state once the *arr has reacted
+        return;
+      }
+      throw new Error(typeof info === "string" ? info : res.status);
+    } catch (err) {
+      btn.classList.remove("is-busy");
+      btn.lastChild.textContent = "Couldn't search, try again";
+      btn.title = String(err.message || err);
     }
   }, true);
 
@@ -507,7 +634,7 @@
       </div>
       <div class="d-list">${list}</div>
       ${notes.length ? `<p class="d-note">${notes.map(esc).join(" ")}</p>` : ""}
-      <footer class="d-foot"><span class="who">${whoLine(it, done)}</span>${pingHTML(it, state.freshPing === it.id)}</footer>`;
+      <footer class="d-foot"><span class="who">${whoLine(it, done)}</span>${actionsHTML(it)}</footer>`;
   }
 
   function renderDetail(keepScroll) {
@@ -623,7 +750,7 @@
     const id = card.dataset.id;
 
     card.addEventListener("click", (ev) => {
-      if (ev.target.closest("[data-ping]")) return;
+      if (ev.target.closest("[data-ping], [data-search]")) return;
       if (state.openId === id && (state.pinned || !isPop())) closeDetail();
       else openDetail(id, card, true);
     });
@@ -676,7 +803,7 @@
 
   document.addEventListener("pointerdown", (ev) => {
     if (!state.openId || !isPop() || !state.pinned) return;
-    if (els.detail.contains(ev.target) || ev.target.closest(".card")) return;
+    if (els.detail.contains(ev.target) || ev.target.closest(".card, .modal")) return;
     closeDetail();
   });
 

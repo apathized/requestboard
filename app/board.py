@@ -195,12 +195,54 @@ def series_needs_episodes(series: dict, seasons: set[int], hot: set[int]) -> boo
     return False
 
 
+def _one_per_download(recs: list[tuple[int, str]]) -> list[int]:
+    """Season packs are one queue record per episode; removing one removes the
+    whole download, so keep a single queue id per downloadId."""
+    seen, out = set(), []
+    for qid, dl in recs:
+        key = dl or qid
+        if key not in seen:
+            seen.add(key)
+            out.append(qid)
+    return out
+
+
+def tv_search_plan(series_id: int, rows: list[tuple[dict, int]],
+                   queue_recs: dict[int, list[tuple[int, str]]]) -> dict:
+    """What "Search again" does for a show:
+    - stalled episodes: replace their downloads (blocklist + search for another)
+    - a season whose aired episodes are ALL missing (2+): one SeasonSearch
+      (one query per indexer instead of one per episode)
+    - other missing episodes: one EpisodeSearch for just those."""
+    replace: list[tuple[int, str]] = []
+    by_season: dict[int, list[int]] = {}
+    aired: dict[int, int] = {}
+    for row, eid in rows:
+        if row["state"] != "unaired":
+            aired[row["season"]] = aired.get(row["season"], 0) + 1
+        if row["state"] == "stalled":
+            replace += queue_recs.get(eid, [])
+        elif row["state"] == "missing":
+            by_season.setdefault(row["season"], []).append(eid)
+    season_searches, episode_ids = [], []
+    for season, eids in sorted(by_season.items()):
+        if len(eids) >= 2 and len(eids) == aired.get(season):
+            season_searches.append(season)
+        else:
+            episode_ids += eids
+    return {"service": "sonarr", "series_id": series_id,
+            "replace_queue_ids": _one_per_download(replace),
+            "season_searches": season_searches, "episode_ids": episode_ids}
+
+
 def build_tv_item(req: dict, series: dict, episodes: list[dict], queue_by_episode: dict[int, dict],
-                  imports: dict[int, datetime], now: datetime) -> dict:
+                  imports: dict[int, datetime], now: datetime,
+                  queue_recs: dict[int, list[tuple[int, str]]] | None = None) -> dict:
     seasons = req["seasons"] or {
         s["seasonNumber"] for s in series.get("seasons") or [] if s.get("monitored") and s["seasonNumber"] > 0
     }
     eps_out = []
+    row_ids: list[tuple[dict, int]] = []
     newest_file = None
     for ep in sorted(episodes, key=lambda e: (e["seasonNumber"], e["episodeNumber"])):
         if ep["seasonNumber"] not in seasons:
@@ -224,6 +266,7 @@ def build_tv_item(req: dict, series: dict, episodes: list[dict], queue_by_episod
         else:
             row["state"] = "missing"
         eps_out.append(row)
+        row_ids.append((row, ep["id"]))
 
     upcoming = [e["air_date"] for e in eps_out if e["state"] == "unaired" and e["air_date"]]
     item = {
@@ -240,6 +283,8 @@ def build_tv_item(req: dict, series: dict, episodes: list[dict], queue_by_episod
         "episodes": eps_out,
     }
     _finish(item)
+    if item["stuck"]:
+        item["_actions"] = tv_search_plan(series["id"], row_ids, queue_recs or {})
     if item["counts"]["downloaded"] and not (item["counts"]["downloading"] + item["counts"]["stalled"] + item["counts"]["missing"]):
         item["completed_at"] = iso(newest_file)
     return item
@@ -258,7 +303,8 @@ def movie_release(movie: dict, now: datetime) -> datetime | None:
 
 
 def build_movie_item(req: dict, movie: dict, queue_rec: dict | None,
-                     imports: dict[int, datetime], now: datetime) -> dict | None:
+                     imports: dict[int, datetime], now: datetime,
+                     queue_recs: list[tuple[int, str]] | None = None) -> dict | None:
     row = {"season": None, "episode": None, "title": movie.get("title"), "air_date": None,
            "progress": None, "eta_seconds": None, "queued": False, "note": None}
     item = {
@@ -287,7 +333,12 @@ def build_movie_item(req: dict, movie: dict, queue_rec: dict | None,
         row["air_date"] = item["next_air"] = iso(rel)
     else:
         row["state"] = "missing"
-    return _finish(item)
+    _finish(item)
+    if item["stuck"]:
+        item["_actions"] = {"service": "radarr", "movie_id": movie["id"],
+                            "replace_queue_ids": _one_per_download(queue_recs or []) if row["state"] == "stalled" else [],
+                            "movie_search": row["state"] == "missing"}
+    return item
 
 
 # ───────────────────────── assemble ─────────────────────────
@@ -320,13 +371,17 @@ def assemble(*, now: datetime, requests: list[dict], series: list[dict], sonarr_
     m_by_tmdb = {m.get("tmdbId"): m for m in movies if m.get("tmdbId")}
 
     q_ep: dict[int, dict] = {}
+    q_ep_recs: dict[int, list[tuple[int, str]]] = {}
     for rec in sonarr_queue:
         if rec.get("episodeId"):
             q_ep[rec["episodeId"]] = _better(q_ep.get(rec["episodeId"]), queue_state(rec, now))
+            q_ep_recs.setdefault(rec["episodeId"], []).append((rec["id"], rec.get("downloadId") or ""))
     q_movie: dict[int, dict] = {}
+    q_movie_recs: dict[int, list[tuple[int, str]]] = {}
     for rec in radarr_queue:
         if rec.get("movieId"):
             q_movie[rec["movieId"]] = _better(q_movie.get(rec["movieId"]), queue_state(rec, now))
+            q_movie_recs.setdefault(rec["movieId"], []).append((rec["id"], rec.get("downloadId") or ""))
 
     ep_imports = genuine_imports(sonarr_history, "episodeId")
     movie_imports = genuine_imports(radarr_history, "movieId")
@@ -337,12 +392,13 @@ def assemble(*, now: datetime, requests: list[dict], series: list[dict], sonarr_
             s = _match(req["media"], s_by_id, s_by_tvdb, "tvdbId")
             if not s or s["id"] not in episodes_by_series:
                 continue
-            item = build_tv_item(req, s, episodes_by_series[s["id"]], q_ep, ep_imports, now)
+            item = build_tv_item(req, s, episodes_by_series[s["id"]], q_ep, ep_imports, now, q_ep_recs)
         elif kind == "movie":
             m = _match(req["media"], m_by_id, m_by_tmdb, "tmdbId")
             if not m:
                 continue
-            item = build_movie_item(req, m, q_movie.get(m["id"]), movie_imports, now)
+            item = build_movie_item(req, m, q_movie.get(m["id"]), movie_imports, now,
+                                    q_movie_recs.get(m["id"]))
         else:
             continue
         if not item or item["id"] in seen:
@@ -358,6 +414,11 @@ def assemble(*, now: datetime, requests: list[dict], series: list[dict], sonarr_
     completed.sort(key=lambda i: i["completed_at"] or "", reverse=True)
     return {"generated_at": iso(now), "refresh_seconds": 60,
             "in_progress": in_progress, "completed": completed}
+
+
+def public_item(item: dict) -> dict:
+    """Drop server-only keys (leading underscore) before sending to the browser."""
+    return {k: v for k, v in item.items() if not k.startswith("_")}
 
 
 # ───────────────────────── fetching ─────────────────────────
@@ -401,6 +462,10 @@ class Board:
         return assemble(now=now, requests=requests, series=series, sonarr_queue=s_queue,
                         episodes_by_series=episodes, movies=movies, radarr_queue=r_queue,
                         sonarr_history=s_hist, radarr_history=r_hist, names=config.NAME_MAP)
+
+    def invalidate(self) -> None:
+        """Data changed under us (e.g. a download was replaced): refresh on next read."""
+        self._at = 0.0
 
     async def refresh(self) -> None:
         async with self._lock:
